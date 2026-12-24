@@ -1,0 +1,13 @@
+bin/
+obj/
+node_modules/
+.next/
+next-env.d.ts
+*.tsbuildinfo
+*.db
+*.db-shm
+*.db-wal
+.keys/
+.env
+.env*.local
+.DS_Store
