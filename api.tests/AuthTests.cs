@@ -18,6 +18,7 @@ public sealed class AuthTests : IDisposable
         var me = await client.GetFromJsonAsync<JsonElement>("/api/auth/me");
 
         Assert.Equal("ada@example.com", me.GetProperty("email").GetString());
+        Assert.Equal("owner", me.GetProperty("role").GetString());
         Assert.False(me.TryGetProperty("passwordHash", out _));
     }
 
@@ -66,7 +67,7 @@ public sealed class AuthTests : IDisposable
     {
         await _app.SignedInClient("ada@example.com");
         var client = _app.CreateClient();
-        Assert.Equal(HttpStatusCode.OK, await LogIn(client, TestApp.Password));
+        Assert.Equal(HttpStatusCode.NoContent, await LogIn(client, TestApp.Password));
 
         for (var i = 0; i < 5; i++)
         {
@@ -74,6 +75,51 @@ public sealed class AuthTests : IDisposable
         }
 
         Assert.Equal(HttpStatusCode.Unauthorized, await LogIn(client, TestApp.Password));
+    }
+
+    [Fact]
+    public async Task A_forgotten_password_can_be_replaced_once()
+    {
+        var oldSession = await _app.SignedInClient("ada@example.com");
+        var client = _app.CreateClient();
+        await client.PostAsJsonAsync("/api/auth/forgot", new { email = "Ada@example.com" });
+        var email = await _app.NextEmail();
+        var secret = email.Body.Split("/reset/")[1].Split('\n')[0];
+
+        var first = await client.PostAsJsonAsync("/api/auth/reset", new { secret, password = "a brand new password" });
+        var second = await client.PostAsJsonAsync("/api/auth/reset", new { secret, password = "yet another password" });
+
+        Assert.Equal("ada@example.com", email.To);
+        Assert.Equal(HttpStatusCode.NoContent, first.StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, second.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await oldSession.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, await LogIn(client, TestApp.Password));
+    }
+
+    [Fact]
+    public async Task Asking_for_a_reset_does_not_reveal_who_has_an_account()
+    {
+        var response = await _app.CreateClient().PostAsJsonAsync("/api/auth/forgot", new { email = "nobody@example.com" });
+
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(_app.NextEmail);
+    }
+
+    [Fact]
+    public async Task A_new_password_signs_out_the_other_devices()
+    {
+        var laptop = await _app.SignedInClient("ada@example.com");
+        var phone = _app.CreateClient();
+        await LogIn(phone, TestApp.Password);
+
+        var wrong = await laptop.PutAsJsonAsync("/api/account/password", new { currentPassword = "not my password", newPassword = "a brand new password" });
+        var right = await laptop.PutAsJsonAsync("/api/account/password", new { currentPassword = TestApp.Password, newPassword = "a brand new password" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, wrong.StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, right.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await laptop.GetAsync("/api/auth/me")).StatusCode);
+        Assert.Equal(HttpStatusCode.Unauthorized, (await phone.GetAsync("/api/auth/me")).StatusCode);
     }
 
     private static async Task<HttpStatusCode> LogIn(HttpClient client, string password) =>
